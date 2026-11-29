@@ -5,8 +5,8 @@
     "name": "advtpfw",
     "namespace": "default",
     "uid": "19ccca82-3a5b-4dd4-900e-7c381bb74e2e",
-    "resourceVersion": "1795885642859007",
-    "generation": 5,
+    "resourceVersion": "1795939985416996",
+    "generation": 7,
     "creationTimestamp": "2026-11-28T16:45:51Z",
     "labels": {
       "grafana.app/deprecatedInternalID": "1020203430961152"
@@ -15,7 +15,7 @@
       "grafana.app/createdBy": "user:fg5ck97pkya68f",
       "grafana.app/saved-from-ui": "Grafana v13.3.2 (bd75498687)",
       "grafana.app/updatedBy": "user:fg5ck97pkya68f",
-      "grafana.app/updatedTimestamp": "2026-11-28T17:07:22Z"
+      "grafana.app/updatedTimestamp": "2026-11-29T08:13:05Z"
     }
   },
   "spec": {
@@ -150,9 +150,9 @@
                         "name": "eg5ogrljgh534c"
                       },
                       "spec": {
-                        "queryText": "SELECT\n    security_status AS \"Status\",\n    COUNT(*) AS \"Count\"\nFROM scan_results\nWHERE id IN (\n    SELECT MAX(id)\n    FROM scan_results\n    GROUP BY target, port\n)\nGROUP BY security_status;",
+                        "queryText": "SELECT\n    SUM(CASE WHEN security_status = 'HEALTHY'\n        THEN 1 ELSE 0 END) AS \"HEALTHY\",\n    SUM(CASE WHEN security_status = 'WARNING'\n        THEN 1 ELSE 0 END) AS \"WARNING\",\n    SUM(CASE WHEN security_status = 'CRITICAL'\n        THEN 1 ELSE 0 END) AS \"CRITICAL\"\nFROM scan_results\nWHERE id IN (\n    SELECT MAX(id)\n    FROM scan_results\n    GROUP BY target, port\n);",
                         "queryType": "table",
-                        "rawQueryText": "SELECT\n    security_status AS \"Status\",\n    COUNT(*) AS \"Count\"\nFROM scan_results\nWHERE id IN (\n    SELECT MAX(id)\n    FROM scan_results\n    GROUP BY target, port\n)\nGROUP BY security_status;",
+                        "rawQueryText": "SELECT\n    SUM(CASE WHEN security_status = 'HEALTHY'\n        THEN 1 ELSE 0 END) AS \"HEALTHY\",\n    SUM(CASE WHEN security_status = 'WARNING'\n        THEN 1 ELSE 0 END) AS \"WARNING\",\n    SUM(CASE WHEN security_status = 'CRITICAL'\n        THEN 1 ELSE 0 END) AS \"CRITICAL\"\nFROM scan_results\nWHERE id IN (\n    SELECT MAX(id)\n    FROM scan_results\n    GROUP BY target, port\n);",
                         "timeColumns": [
                           "time",
                           "ts"
@@ -185,7 +185,8 @@
                     "lastNotNull"
                   ],
                   "fields": "",
-                  "values": false
+                  "limit": 10,
+                  "values": true
                 },
                 "sort": "desc",
                 "tooltip": {
@@ -208,7 +209,24 @@
                     }
                   }
                 },
-                "overrides": []
+                "overrides": [
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "scope": "series",
+                      "options": "CRITICAL"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "fixedColor": "semi-dark-red",
+                          "mode": "fixed"
+                        }
+                      }
+                    ]
+                  }
+                ]
               }
             }
           }
