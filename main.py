@@ -2,7 +2,7 @@ import time
 from datetime import datetime, timezone
 
 from db_manager import init_db, insert_result
-from nmap_scanner import scan_tls_ciphers
+from nmap_scanner import discover_tls_ports, scan_tls_ciphers
 from openssl_auditor import audit_with_openssl
 
 
@@ -57,118 +57,118 @@ def run_certiwatch():
     print("-" * 150)
 
     for item in targets:
-
-        # Read host and port
-        try:
-            host, port_text = item.rsplit(":", 1)
-            port = int(port_text)
-
-            if not host or not 1 <= port <= 65535:
-                raise ValueError
-
-        except ValueError:
-            print(f"[!] Skipping invalid target entry: {item}")
-            continue
-
-        start_time = time.time()
-
-        # OpenSSL certificate audit
-        issuer, expiry_date, days_remaining, is_valid = (
-            audit_with_openssl(host, port)
-        )
-
-        # Nmap TLS and cipher scan
-        nmap_res = scan_tls_ciphers(host, port)
-
-        weak_protocols = nmap_res.get("weak_protocols", "None")
-        weak_ciphers = nmap_res.get("weak_ciphers", "None")
-        nmap_status = nmap_res.get("status", "Unknown")
-
-        validity_text = str(is_valid)
-
-        # Detect OpenSSL failures using the values returned by
-        # the existing audit_with_openssl() function.
-        openssl_failed = (
-            days_remaining == -999
-            or expiry_date in (None, "", "N/A")
-            or validity_text.startswith(("Connection Failed", "Error:"))
-        )
-
-        # Determine the final security status.
-        if openssl_failed:
-
-            if nmap_status != "OK":
-                status = (
-                    f"SCAN ERROR: OpenSSL {validity_text}; "
-                    f"Nmap {nmap_status}"
-                )
-            else:
-                status = f"SCAN ERROR: OpenSSL {validity_text}"
-
-        elif nmap_status != "OK":
-
-            # OpenSSL succeeded, but Nmap could not complete.
-            certificate_status = classify_status(
-                days_remaining,
-                is_valid,
-                "None",
-                "None"
-            )
-
-            status = (
-                f"SCAN INCOMPLETE: Nmap {nmap_status} | "
-                f"Certificate: {certificate_status}"
-            )
-
+        # Support both "host:port" and plain "host" (auto-discover ports)
+        if ":" in item:
+            try:
+                host, port_text = item.rsplit(":", 1)
+                port_num = int(port_text)
+                if not host or not 1 <= port_num <= 65535:
+                    raise ValueError
+                ports_to_scan = [port_num]
+            except ValueError:
+                print(f"[!] Skipping invalid target entry: {item}")
+                continue
         else:
-            # Both scans completed successfully.
-            status = classify_status(
+            host = item.strip()
+            ports_to_scan = discover_tls_ports(host)
+            if not ports_to_scan:
+                print(f"[!] No open TLS ports found for: {host}")
+                continue
+
+        for port in ports_to_scan:
+            start_time = time.time()
+
+            # OpenSSL certificate audit
+            issuer, expiry_date, days_remaining, is_valid = (
+                audit_with_openssl(host, port)
+            )
+
+            # Nmap TLS and cipher scan
+            nmap_res = scan_tls_ciphers(host, port)
+
+            weak_protocols = nmap_res.get("weak_protocols", "None")
+            weak_ciphers = nmap_res.get("weak_ciphers", "None")
+            nmap_status = nmap_res.get("status", "Unknown")
+
+            validity_text = str(is_valid)
+
+            # Detect OpenSSL failures
+            openssl_failed = (
+                days_remaining == -999
+                or expiry_date in (None, "", "N/A")
+                or validity_text.startswith(("Connection Failed", "Error:"))
+            )
+
+            # Determine the final security status
+            if openssl_failed:
+                if nmap_status != "OK":
+                    status = (
+                        f"SCAN ERROR: OpenSSL {validity_text}; "
+                        f"Nmap {nmap_status}"
+                    )
+                else:
+                    status = f"SCAN ERROR: OpenSSL {validity_text}"
+
+            elif nmap_status != "OK":
+                certificate_status = classify_status(
+                    days_remaining,
+                    is_valid,
+                    "None",
+                    "None"
+                )
+                status = (
+                    f"SCAN INCOMPLETE: Nmap {nmap_status} | "
+                    f"Certificate: {certificate_status}"
+                )
+
+            else:
+                status = classify_status(
+                    days_remaining,
+                    is_valid,
+                    weak_protocols,
+                    weak_ciphers
+                )
+
+            # Calculate scan duration
+            duration = round(time.time() - start_time, 2)
+
+            # Record scan time in UTC
+            scan_time = datetime.now(timezone.utc).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+
+            # Save the result in SQLite
+            insert_result((
+                scan_time,
+                host,
+                port,
+                issuer,
+                expiry_date,
                 days_remaining,
                 is_valid,
                 weak_protocols,
-                weak_ciphers
+                weak_ciphers,
+                status,
+                duration
+            ))
+
+            # Display results
+            days_display = (
+                str(days_remaining)
+                if days_remaining != -999
+                else "N/A"
             )
 
-        # Calculate scan duration
-        duration = round(time.time() - start_time, 2)
-
-        # Record scan time in UTC
-        scan_time = datetime.now(timezone.utc).strftime(
-            "%Y-%m-%d %H:%M:%S"
-        )
-
-        # Save the result in SQLite
-        insert_result((
-            scan_time,
-            host,
-            port,
-            issuer,
-            expiry_date,
-            days_remaining,
-            is_valid,
-            weak_protocols,
-            weak_ciphers,
-            status,
-            duration
-        ))
-
-        # Display results
-        days_display = (
-            str(days_remaining)
-            if days_remaining != -999
-            else "N/A"
-        )
-
-        print(
-            f"{host:<25} | "
-            f"{days_display:<6} | "
-            f"{validity_text[:24]:<24} | "
-            f"{str(weak_protocols)[:16]:<16} | "
-            f"{str(weak_ciphers)[:20]:<20} | "
-            f"{duration:<7} | "
-            f"{str(nmap_status)[:16]:<16} | "
-            f"{status}"
-        )
+            print(
+                f"{host:<25} | "
+                f"{days_display:<6} | "
+                f"{validity_text[:24]:<24} | "
+                f"{str(weak_protocols)[:16]:<16} | "
+                f"{str(weak_ciphers)[:20]:<20} | "
+                f"{duration:<7} | "
+                f"{str(nmap_status)[:16]:<16} | "
+                f"{status}"
+            )
 
     print("\n[+] Scan complete! Results saved to certiwatch.db")
 

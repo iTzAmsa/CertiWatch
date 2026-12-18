@@ -1,26 +1,32 @@
 import subprocess
 import re
 
-WEAK_PROTOCOLS = ["SSLv2", "SSLv3", "TLSv1.0", "TLSv1.1"]
-WEAK_CIPHER_KEYWORDS = ["RC4", "3DES", "DES", "MD5", "NULL", "EXPORT", "CBC_SHA"]
-DEFAULT_TLS_PORTS = "443,8443,465,993,995"
 
-def discover_tls_ports(host: str, ports: str = DEFAULT_TLS_PORTS, timeout: int = 30) -> list:
+def discover_tls_ports(host: str, timeout: int = 180) -> list:
     """
-    Discovers open TLS/SSL ports on a target host using Nmap.
-    Returns a list of open port numbers (integers).
+    Dynamically discovers open SSL/TLS/HTTPS ports on a target host
+    using Nmap service detection without hardcoded port lists.
     """
-    cmd = ["nmap", "-Pn", "-n", "-p", ports, "--open", host]
+    cmd = ["nmap", "-Pn", "-n", "--top-ports", "100", "-sV", "--open", host]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        return [int(m) for m in re.findall(r"(\d+)/tcp\s+open", proc.stdout)]
+        return [
+            int(m)
+            for m in re.findall(
+                r"(\d+)/tcp\s+open\s+\S*(?:ssl|https|tls)\S*",
+                proc.stdout,
+                re.IGNORECASE
+            )
+        ]
     except Exception:
         return []
 
-def scan_tls_ciphers(host: str, port: int = 443, timeout: int = 60) -> dict:
+
+def scan_tls_ciphers(host: str, port: int = 443, timeout: int = 180) -> dict:
     """
     Runs Nmap's ssl-enum-ciphers NSE script against a target host and port.
-    Returns a dictionary with detected weak protocols, weak ciphers, and scan status.
+    Dynamically detects weak protocols and ciphers based on Nmap's own grading
+    and warnings without hardcoded lists.
     """
     cmd = ["nmap", "-Pn", "-n", "-p", str(port), "--script", "ssl-enum-ciphers", host]
     result = {
@@ -40,17 +46,35 @@ def scan_tls_ciphers(host: str, port: int = 443, timeout: int = 60) -> dict:
             return result
 
         found_protocols = []
-        for proto in WEAK_PROTOCOLS:
-            if re.search(rf"\b{re.escape(proto)}\s*:", output):
-                found_protocols.append(proto)
-
         found_ciphers = []
+        current_protocol = None
+
         for line in output.splitlines():
             clean_line = line.strip()
-            if clean_line.startswith("|") and any(kw in clean_line for kw in WEAK_CIPHER_KEYWORDS):
-                parts = clean_line.lstrip("|_ ").split()
-                if parts and ("TLS_" in parts[0] or "SSL_" in parts[0]):
-                    found_ciphers.append(parts[0])
+
+            # 1. Detect protocol header dynamically (e.g., "|   TLSv1.0:" or "|   SSLv3:")
+            proto_match = re.match(r"^[\|_]\s+((?:SSL|TLS)v[\d\.]+)\s*:", clean_line)
+            if proto_match:
+                current_protocol = proto_match.group(1)
+                continue
+
+            # 2. If Nmap reports warnings under this protocol, flag the protocol
+            if clean_line.startswith("|") and "warnings:" in clean_line:
+                if current_protocol and current_protocol not in found_protocols:
+                    found_protocols.append(current_protocol)
+                continue
+
+            # 3. Dynamically capture any cipher graded C, D, E, or F by Nmap
+            cipher_match = re.match(
+                r"^[\|_]\s+((?:TLS|SSL)_[A-Z0-9_]+)\s+.*-\s+([C-F])\s*$",
+                clean_line
+            )
+            if cipher_match:
+                cipher_name = cipher_match.group(1)
+                if cipher_name not in found_ciphers:
+                    found_ciphers.append(cipher_name)
+                if current_protocol and current_protocol not in found_protocols:
+                    found_protocols.append(current_protocol)
 
         if found_protocols:
             result["weak_protocols"] = ", ".join(found_protocols)
@@ -69,18 +93,12 @@ def scan_tls_ciphers(host: str, port: int = 443, timeout: int = 60) -> dict:
 
 
 if __name__ == "__main__":
-    test_hosts = [
-        "badssl.com",
-        "rc4.badssl.com",
-        "3des.badssl.com",
-    ]
-
-    print("[*] Testing auto port discovery + cipher scan...\n")
-    for target_host in test_hosts:
-        open_ports = discover_tls_ports(target_host)
-        print(f"Host: {target_host} | Open TLS Ports: {open_ports}")
+    test_host = input("Enter domain to scan: ").strip()
+    if test_host:
+        open_ports = discover_tls_ports(test_host)
+        print(f"Host: {test_host} | Open TLS Ports: {open_ports}")
         for port in open_ports:
-            res = scan_tls_ciphers(target_host, port)
+            res = scan_tls_ciphers(test_host, port)
             print(f"  [{res['host']}:{res['port']}]")
             print(f"    -> Weak Protocols : {res['weak_protocols']}")
             print(f"    -> Weak Ciphers   : {res['weak_ciphers']}")
