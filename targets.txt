@@ -12,3 +12,4 @@ tls-v1-0.badssl.com:443
 tls-v1-1.badssl.com:443
 rc4.badssl.com:443
 3des.badssl.com:443
+example.com
